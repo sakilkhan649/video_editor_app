@@ -33,8 +33,10 @@ class _SplashscreenState extends State<Splashscreen> {
             AnimatedScale(
               scale: -1,
               duration: Duration(seconds: 2),
-
-              child: Image.asset("assets/editing_logo.jpg", height: 100),
+              child: CircleAvatar(
+                radius: 40,
+                backgroundImage: AssetImage("assets/editing_logo.jpg"),
+              ),
             ),
             SizedBox(height: 20),
             Text(

@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:my_video_editor_app/features/editor/editorScreen.dart';
 
@@ -9,7 +10,13 @@ class Homescreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.black,
-        title: Text("Video Editing"),
+        title: Text("Video Editing",style: TextStyle(color: Colors.white),),
+        leading: IconButton(
+          onPressed: () {
+            Navigator.pop(context);
+          },
+          icon: Icon(CupertinoIcons.back, color: Colors.white),
+        ),
       ),
       body: Center(
         child: Column(

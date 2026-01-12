@@ -1,0 +1,283 @@
+import 'dart:io';
+
+import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_editor/video_editor.dart';
+import 'package:video_player/video_player.dart';
+
+import 'package:path/path.dart' as path;
+
+class Editorscreen extends StatefulWidget {
+  Editorscreen({super.key});
+
+  @override
+  State<Editorscreen> createState() => _EditorscreenState();
+}
+
+class _EditorscreenState extends State<Editorscreen> {
+  final ImagePicker _picker = ImagePicker();
+  VideoEditorController? _videoEditorController;
+  VideoPlayerController? _videoPlayerController;
+  bool canShowEditor = false;
+  List<String> trimmedVideos = [];
+  bool isSeeking = false;
+
+  Future<void> _pickVideo() async {
+    final XFile? file = await _picker.pickVideo(source: ImageSource.gallery);
+    if (file != null) {
+      _videoEditorController = VideoEditorController.file(
+        File(file.path),
+        minDuration: Duration(seconds: 1),
+        maxDuration: Duration(seconds: 53),
+      );
+      _videoPlayerController = VideoPlayerController.file(File(file.path));
+
+      try {
+        await Future.wait([
+          _videoEditorController!.initialize(),
+          _videoPlayerController!.initialize(),
+        ]);
+        _videoPlayerController!.addListener(() {
+          if (_videoPlayerController!.value.position >=
+              _videoEditorController!.endTrim) {
+            _videoPlayerController!.pause();
+          }
+        });
+        setState(() {
+          canShowEditor = true;
+        });
+      } catch (e) {
+        print("Initialization error: $e");
+      }
+    }
+  }
+
+  Future<void> _trimVideo() async {
+    if (_videoEditorController == null) return;
+    final start = _videoEditorController!.startTrim.inMilliseconds / 1000;
+    final end = _videoEditorController!.endTrim.inMilliseconds / 1000;
+    final Directory tempDir = await getTemporaryDirectory();
+    final String timestamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final String fileName = "trimmed_video_$timestamp.mp4";
+    print("filename : $fileName");
+    final String outputPath = path.join(tempDir.path, fileName);
+    final String command =
+        "-i ${_videoEditorController!.file.path} -ss $start -to $end -c copy $outputPath";
+
+    await FFmpegKit.execute(command).then((session) async {
+      final returnCode = await session.getReturnCode();
+      print("Returncode : $returnCode");
+      if (ReturnCode.isSuccess(returnCode)) {
+        setState(() {
+          trimmedVideos.add(outputPath);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Video exported to : $outputPath")),
+        );
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("Failed to export video")));
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Container(
+        height: double.infinity,
+        width: double.infinity,
+        color: Colors.black,
+        child: Column(
+          children: [
+            if (canShowEditor &&
+                _videoPlayerController!.value.isInitialized &&
+                _videoEditorController!.initialized) ...[
+              // Video preview area
+              Expanded(
+                flex: 4,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          AspectRatio(
+                            aspectRatio:
+                                _videoPlayerController!.value.aspectRatio,
+                            child: VideoPlayer(_videoPlayerController!),
+                          ),
+                          IconButton(
+                            onPressed: () {
+                              setState(() {
+                                if (_videoPlayerController!.value.isPlaying) {
+                                  _videoPlayerController!.pause();
+                                } else {
+                                  if (!isSeeking) {
+                                    int startTrimDuration =
+                                        _videoEditorController!
+                                            .startTrim
+                                            .inSeconds;
+                                    _videoPlayerController!.seekTo(
+                                      Duration(seconds: startTrimDuration),
+                                    );
+                                  }
+                                  _videoPlayerController!.play();
+                                }
+                              });
+                            },
+                            icon: Icon(
+                              _videoPlayerController!.value.isPlaying
+                                  ? Icons.pause
+                                  : Icons.play_arrow,
+                              color: Colors.white,
+                              size: 48,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Slider(
+                      value: _videoPlayerController!
+                          .value
+                          .position
+                          .inMicroseconds
+                          .toDouble(),
+                      max: _videoPlayerController!.value.duration.inMilliseconds
+                          .toDouble(),
+                      onChangeStart: (value) {
+                        isSeeking = true;
+                      },
+                      onChanged: (value) {
+                        _videoPlayerController!.seekTo(
+                          Duration(milliseconds: value.toInt()),
+                        );
+                        setState(() {});
+                      },
+                      onChangeEnd: (value) {
+                        isSeeking = false;
+                        _videoPlayerController!.play();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+
+              //Timeline editor
+              Expanded(
+                flex: 2,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: trimmedVideos.length,
+                  itemBuilder: (context, index) {
+                    return Container(
+                      width: 100,
+                      margin: EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Stack(
+                        children: [
+                          Image.asset(
+                            "assets/editing_logo.jpg",
+                            fit: BoxFit.cover,
+                          ),
+                          Positioned(
+                            child: IconButton(
+                              onPressed: () {
+                                setState(() {
+                                  trimmedVideos.removeAt(index);
+                                });
+                              },
+                              icon: Icon(Icons.delete, color: Colors.red),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+              //TimeSlider
+              TrimSlider(
+                controller: _videoEditorController!,
+                height: 60,
+                horizontalMargin: 16,
+                child: TrimTimeline(controller: _videoEditorController!),
+              ),
+              // Editing toolbar
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Row(
+                  mainAxisAlignment: .spaceBetween,
+                  children: [
+                    IconButton(
+                      onPressed: _trimVideo,
+                      icon: Icon(Icons.content_cut, color: Colors.white),
+                    ),
+                    IconButton(
+                      onPressed: () {},
+                      icon: Icon(Icons.crop, color: Colors.white),
+                    ),
+                    IconButton(
+                      onPressed: () {},
+                      icon: Icon(Icons.speed, color: Colors.white),
+                    ),
+                    IconButton(
+                      onPressed: () {},
+                      icon: Icon(Icons.music_note, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+
+              //Bottom Action buttons
+              Padding(
+                padding: EdgeInsets.all(16),
+                child: ElevatedButton(
+                  onPressed: () {}, //_mergeVideos
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green,
+                    padding: EdgeInsets.symmetric(horizontal: 30, vertical: 15),
+                  ),
+                  child: Text(
+                    "Merge & Export Final video",
+                    style: TextStyle(fontSize: 16, color: Colors.white),
+                  ),
+                ),
+              ),
+            ] else ...[
+              Expanded(
+                child: Center(
+                  child: Text(
+                    "Select a video to start editing",
+                    style: TextStyle(fontSize: 16, color: Colors.grey),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.only(bottom: 25),
+                child: ElevatedButton(
+                  onPressed: _pickVideo,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    padding: EdgeInsets.symmetric(horizontal: 30, vertical: 15),
+                  ),
+                  child: Text(
+                    "Import video",
+                    style: TextStyle(fontSize: 16, color: Colors.black),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,13 +1,12 @@
 import 'dart:io';
-
-import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:ffmpeg_kit_flutter_full_gpl/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_full_gpl/return_code.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_editor/video_editor.dart';
 import 'package:video_player/video_player.dart';
-
 import 'package:path/path.dart' as path;
 
 class Editorscreen extends StatefulWidget {
@@ -22,8 +21,9 @@ class _EditorscreenState extends State<Editorscreen> {
   VideoEditorController? _videoEditorController;
   VideoPlayerController? _videoPlayerController;
   bool canShowEditor = false;
-  List<String> trimmedVideos = [];
+  List<Map<String, String>> trimmedVideos = [];
   bool isSeeking = false;
+  bool enableTransition = false;
 
   Future<void> _pickVideo() async {
     final XFile? file = await _picker.pickVideo(source: ImageSource.gallery);
@@ -71,12 +71,10 @@ class _EditorscreenState extends State<Editorscreen> {
       final returnCode = await session.getReturnCode();
       print("Returncode : $returnCode");
       if (ReturnCode.isSuccess(returnCode)) {
-        setState(() {
-          trimmedVideos.add(outputPath);
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Video exported to : $outputPath")),
-        );
+        _generateThumbnail(outputPath, timestamp);
+        // setState(() {
+        //   trimmedVideos.add(outputPath);
+        // });
       } else {
         ScaffoldMessenger.of(
           context,
@@ -85,9 +83,71 @@ class _EditorscreenState extends State<Editorscreen> {
     });
   }
 
+  Future<void> _generateThumbnail(String videoPath, String timestamp) async {
+    final Directory tempDir = await getTemporaryDirectory();
+    final String fileName = "thumb_$timestamp.jpg";
+    final String thumbnailPath = path.join(tempDir.path, fileName);
+
+    final String command =
+        "-i $videoPath -ss 00:00:00,500 -vframes 1 $thumbnailPath";
+
+    await FFmpegKit.execute(command).then((session) async {
+      final returnCode = await session.getReturnCode();
+      print("Returncode : $returnCode");
+      if (ReturnCode.isSuccess(returnCode)) {
+        setState(() {
+          trimmedVideos.add({"video": videoPath, "thumbnail": thumbnailPath});
+        });
+      } else {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("Failed to export video")));
+      }
+    });
+  }
+
+  Future<void> _mergeVideos() async {
+    if (trimmedVideos.isEmpty) return;
+    final Directory tempDir = await getTemporaryDirectory();
+    final String mergedVideoPath = "${tempDir.path}/merged_video.mp4";
+    final String fileListPath = "${tempDir.path}/file_list_txt";
+    File fileList = File(fileListPath);
+    String fileListContent = trimmedVideos
+        .map((path) => "file '$path'")
+        .join("\n");
+    await fileList.writeAsString(fileListContent);
+    print("fileListContent : $fileListContent");
+    final String command =
+        "-f concat -safe 0 -i $fileListPath -c copy $mergedVideoPath";
+    await FFmpegKit.execute(command).then((session) async {
+      final returnCode = await session.getReturnCode();
+      if (ReturnCode.isSuccess(returnCode)) {
+        print("Merge video saved to $mergedVideoPath");
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Final video exported to : $mergedVideoPath")),
+        );
+      } else {
+        print("Error during merge ${await session.getOutput()}");
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text("Failed to merge videos")));
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: AppBar(
+        title: Text("Video Editor", style: TextStyle(color: Colors.white)),
+        leading: IconButton(
+          onPressed: () {
+            Navigator.pop(context);
+          },
+          icon: Icon(CupertinoIcons.back, color: Colors.white),
+        ),
+        backgroundColor: Colors.black,
+      ),
       body: Container(
         height: double.infinity,
         width: double.infinity,
@@ -145,7 +205,7 @@ class _EditorscreenState extends State<Editorscreen> {
                       value: _videoPlayerController!
                           .value
                           .position
-                          .inMicroseconds
+                          .inMilliseconds
                           .toDouble(),
                       max: _videoPlayerController!.value.duration.inMilliseconds
                           .toDouble(),
@@ -170,33 +230,46 @@ class _EditorscreenState extends State<Editorscreen> {
               //Timeline editor
               Expanded(
                 flex: 2,
-                child: ListView.builder(
+                child: ReorderableListView.builder(
                   scrollDirection: Axis.horizontal,
                   itemCount: trimmedVideos.length,
+                  onReorder: (int oldIndex, int newIndex) {
+                    if (newIndex > oldIndex) newIndex -= 1;
+                    final Map<String, String> movedClip = trimmedVideos
+                        .removeAt(oldIndex);
+                    trimmedVideos.insert(newIndex, movedClip);
+                  },
                   itemBuilder: (context, index) {
-                    return Container(
-                      width: 100,
-                      margin: EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Stack(
-                        children: [
-                          Image.asset(
-                            "assets/editing_logo.jpg",
-                            fit: BoxFit.cover,
-                          ),
-                          Positioned(
-                            child: IconButton(
-                              onPressed: () {
-                                setState(() {
-                                  trimmedVideos.removeAt(index);
-                                });
-                              },
-                              icon: Icon(Icons.delete, color: Colors.red),
+                    return ReorderableDragStartListener(
+                      index: index,
+                      key: ValueKey(trimmedVideos[index]["video"]),
+                      child: Container(
+                        width: 100,
+                        margin: EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Stack(
+                          children: [
+                            trimmedVideos[index]["thumbnail"] != null
+                                ? Image.file(
+                                    File(trimmedVideos[index]["thumbnail"]!),
+                                    fit: BoxFit.cover,
+                                    width: double.infinity,
+                                  )
+                                : Center(child: CircularProgressIndicator()),
+                            Positioned(
+                              child: IconButton(
+                                onPressed: () {
+                                  setState(() {
+                                    trimmedVideos.removeAt(index);
+                                  });
+                                },
+                                icon: Icon(Icons.delete, color: Colors.red),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     );
                   },
@@ -240,7 +313,7 @@ class _EditorscreenState extends State<Editorscreen> {
               Padding(
                 padding: EdgeInsets.all(16),
                 child: ElevatedButton(
-                  onPressed: () {}, //_mergeVideos
+                  onPressed: _mergeVideos, //_mergeVideos
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.green,
                     padding: EdgeInsets.symmetric(horizontal: 30, vertical: 15),
